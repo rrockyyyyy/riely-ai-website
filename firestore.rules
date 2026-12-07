@@ -1,0 +1,403 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner() {
+      return isVerifiedUser() &&
+        request.auth.token.email == 'dubbpratham8@gmail.com';
+    }
+
+    function isValidId(id) {
+      return id is string &&
+        id.size() >= 1 &&
+        id.size() <= 128 &&
+        id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isProStorageAccount(accountId) {
+      return get(/databases/$(database)/documents/accounts/$(accountId)).data.storagePlan == 'pro_storage';
+    }
+
+    function isValidAccountFields(data) {
+      return data.uid is string &&
+        data.uid.size() >= 1 &&
+        data.uid.size() <= 128 &&
+        data.uid.matches('^[a-zA-Z0-9_\\-]+$') &&
+        data.email is string &&
+        data.email.size() >= 3 &&
+        data.email.size() <= 254 &&
+        data.displayName is string &&
+        data.displayName.size() >= 1 &&
+        data.displayName.size() <= 120 &&
+        data.photoURL is string &&
+        data.photoURL.size() <= 512 &&
+        data.role in ['member', 'owner'] &&
+        data.storagePlan in ['free', 'pro_storage'] &&
+        data.monthlyRateCents is int &&
+        data.monthlyRateCents in [0, 225, 500] &&
+        data.billingCurrency in ['USD', 'INR'] &&
+        data.paidAmountMinor is int &&
+        data.paidAmountMinor >= 0 &&
+        data.paidAmountMinor <= 10000000 &&
+        data.discountApplied is bool &&
+        data.razorpayPaymentId is string &&
+        data.razorpayPaymentId.size() <= 128 &&
+        data.lessonsCount is int &&
+        data.lessonsCount >= 0 &&
+        data.lessonsCount <= 1000000 &&
+        data.questionsCount is int &&
+        data.questionsCount >= 0 &&
+        data.questionsCount <= 1000000 &&
+        data.lastLessonTitle is string &&
+        data.lastLessonTitle.size() <= 160 &&
+        data.createdAt is timestamp &&
+        data.lastActiveAt is timestamp;
+    }
+
+    function isValidAccountCreate(data, accountId) {
+      return data.keys().hasAll([
+          'uid',
+          'email',
+          'displayName',
+          'photoURL',
+          'role',
+          'storagePlan',
+          'monthlyRateCents',
+          'billingCurrency',
+          'paidAmountMinor',
+          'discountApplied',
+          'razorpayPaymentId',
+          'lessonsCount',
+          'questionsCount',
+          'lastLessonTitle',
+          'createdAt',
+          'lastActiveAt'
+        ]) &&
+        data.keys().hasOnly([
+          'uid',
+          'email',
+          'displayName',
+          'photoURL',
+          'role',
+          'storagePlan',
+          'monthlyRateCents',
+          'billingCurrency',
+          'paidAmountMinor',
+          'discountApplied',
+          'razorpayPaymentId',
+          'lessonsCount',
+          'questionsCount',
+          'lastLessonTitle',
+          'createdAt',
+          'lastActiveAt'
+        ]) &&
+        isValidAccountFields(data) &&
+        data.uid == request.auth.uid &&
+        data.uid == accountId &&
+        data.email == request.auth.token.email &&
+        (data.role == 'member' || (isOwner() && data.role == 'owner')) &&
+        data.storagePlan == 'free' &&
+        data.monthlyRateCents == 0 &&
+        data.billingCurrency == 'USD' &&
+        data.paidAmountMinor == 0 &&
+        data.discountApplied == false &&
+        data.razorpayPaymentId == '' &&
+        data.lessonsCount == 0 &&
+        data.questionsCount == 0 &&
+        data.createdAt == request.time &&
+        data.lastActiveAt == request.time;
+    }
+
+    function isValidAccountSelfUpdate(data) {
+      return isValidAccountFields(data) &&
+        data.uid == existing().uid &&
+        data.email == existing().email &&
+        data.createdAt == existing().createdAt &&
+        data.lastActiveAt == request.time &&
+        data.lessonsCount >= existing().lessonsCount &&
+        data.lessonsCount <= existing().lessonsCount + 1 &&
+        data.questionsCount >= existing().questionsCount &&
+        data.questionsCount <= existing().questionsCount + 1 &&
+        (
+          data.role == existing().role ||
+          (isOwner() && data.role == 'owner')
+        ) &&
+        (
+          (
+            'razorpayPaymentId' in existing() &&
+            data.storagePlan == existing().storagePlan &&
+            data.monthlyRateCents == existing().monthlyRateCents &&
+            data.billingCurrency == existing().billingCurrency &&
+            data.paidAmountMinor == existing().paidAmountMinor &&
+            data.discountApplied == existing().discountApplied &&
+            data.razorpayPaymentId == existing().razorpayPaymentId &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'displayName',
+              'photoURL',
+              'role',
+              'lessonsCount',
+              'questionsCount',
+              'lastLessonTitle',
+              'lastActiveAt'
+            ])
+          ) ||
+          (
+            (
+              (data.storagePlan == 'pro_storage' &&
+                data.monthlyRateCents in [225, 500] &&
+                data.paidAmountMinor >= 225 &&
+                data.razorpayPaymentId.size() >= 4) ||
+              (data.storagePlan == 'free' &&
+                data.monthlyRateCents == 0 &&
+                data.paidAmountMinor == 0 &&
+                data.razorpayPaymentId == '')
+            ) &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'displayName',
+              'photoURL',
+              'role',
+              'storagePlan',
+              'monthlyRateCents',
+              'billingCurrency',
+              'paidAmountMinor',
+              'discountApplied',
+              'razorpayPaymentId',
+              'lastActiveAt'
+            ])
+          )
+        );
+    }
+
+    function isValidSavedChatFields(data) {
+      return data.id is string &&
+        data.id.size() >= 1 &&
+        data.id.size() <= 128 &&
+        data.id.matches('^[a-zA-Z0-9_\\-]+$') &&
+        data.ownerId is string &&
+        data.ownerId.size() >= 1 &&
+        data.ownerId.size() <= 128 &&
+        data.ownerId.matches('^[a-zA-Z0-9_\\-]+$') &&
+        data.title is string &&
+        data.title.size() >= 1 &&
+        data.title.size() <= 200 &&
+        data.subject is string &&
+        data.subject.size() >= 1 &&
+        data.subject.size() <= 100 &&
+        data.summary is string &&
+        data.summary.size() <= 1200 &&
+        data.depth in ['simple', 'highschool', 'university', 'analogy'] &&
+        data.passageText is string &&
+        data.passageText.size() >= 1 &&
+        data.passageText.size() <= 16000 &&
+        data.messageCount is int &&
+        data.messageCount >= 0 &&
+        data.messageCount <= 1000 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidSavedChatCreate(data, accountId, chatId) {
+      return data.keys().hasAll([
+          'id',
+          'ownerId',
+          'title',
+          'subject',
+          'summary',
+          'depth',
+          'passageText',
+          'messageCount',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id',
+          'ownerId',
+          'title',
+          'subject',
+          'summary',
+          'depth',
+          'passageText',
+          'messageCount',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        isValidSavedChatFields(data) &&
+        data.id == chatId &&
+        data.ownerId == accountId &&
+        data.ownerId == request.auth.uid &&
+        data.createdAt == request.time &&
+        data.updatedAt == request.time;
+    }
+
+    function isValidSavedChatUpdate(data) {
+      return isValidSavedChatFields(data) &&
+        data.id == existing().id &&
+        data.ownerId == existing().ownerId &&
+        data.createdAt == existing().createdAt &&
+        data.updatedAt == request.time &&
+        data.messageCount >= existing().messageCount &&
+        data.messageCount <= existing().messageCount + 2 &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'messageCount',
+          'updatedAt'
+        ]);
+    }
+
+    function isValidSavedChatMessageFields(data) {
+      return data.id is string &&
+        data.id.size() >= 1 &&
+        data.id.size() <= 128 &&
+        data.id.matches('^[a-zA-Z0-9_\\-]+$') &&
+        data.ownerId is string &&
+        data.ownerId.size() >= 1 &&
+        data.ownerId.size() <= 128 &&
+        data.ownerId.matches('^[a-zA-Z0-9_\\-]+$') &&
+        data.role in ['user', 'professor'] &&
+        data.text is string &&
+        data.text.size() >= 1 &&
+        data.text.size() <= 8000 &&
+        data.spokenAnswer is string &&
+        data.spokenAnswer.size() <= 4000 &&
+        data.selectedPhrase is string &&
+        data.selectedPhrase.size() <= 300 &&
+        data.followUpSuggestion is string &&
+        data.followUpSuggestion.size() <= 400 &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidSavedChatMessageCreate(data, accountId, messageId) {
+      return data.keys().hasAll([
+          'id',
+          'ownerId',
+          'role',
+          'text',
+          'spokenAnswer',
+          'selectedPhrase',
+          'followUpSuggestion',
+          'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id',
+          'ownerId',
+          'role',
+          'text',
+          'spokenAnswer',
+          'selectedPhrase',
+          'followUpSuggestion',
+          'createdAt'
+        ]) &&
+        isValidSavedChatMessageFields(data) &&
+        data.id == messageId &&
+        data.ownerId == accountId &&
+        data.ownerId == request.auth.uid &&
+        data.createdAt == request.time;
+    }
+
+    match /accounts/{accountId} {
+      allow get: if isVerifiedUser() &&
+        isValidId(accountId) &&
+        (request.auth.uid == accountId || isOwner());
+
+      allow list: if isOwner();
+
+      allow create: if isVerifiedUser() &&
+        isValidId(accountId) &&
+        request.auth.uid == accountId &&
+        isValidAccountCreate(incoming(), accountId);
+
+      allow update: if isVerifiedUser() &&
+        isValidId(accountId) &&
+        request.auth.uid == accountId &&
+        isValidAccountSelfUpdate(incoming());
+
+      allow delete: if isOwner() &&
+        isValidId(accountId) &&
+        accountId != request.auth.uid;
+
+      match /savedChats/{chatId} {
+        allow get: if isVerifiedUser() &&
+          isValidId(accountId) &&
+          isValidId(chatId) &&
+          (request.auth.uid == accountId || isOwner()) &&
+          isProStorageAccount(accountId);
+
+        allow list: if isVerifiedUser() &&
+          isValidId(accountId) &&
+          (request.auth.uid == accountId || isOwner()) &&
+          resource.data.ownerId == accountId &&
+          isProStorageAccount(accountId);
+
+        allow create: if isVerifiedUser() &&
+          isValidId(accountId) &&
+          isValidId(chatId) &&
+          request.auth.uid == accountId &&
+          isProStorageAccount(accountId) &&
+          isValidSavedChatCreate(incoming(), accountId, chatId);
+
+        allow update: if isVerifiedUser() &&
+          isValidId(accountId) &&
+          isValidId(chatId) &&
+          request.auth.uid == accountId &&
+          isProStorageAccount(accountId) &&
+          isValidSavedChatUpdate(incoming());
+
+        allow delete: if isVerifiedUser() &&
+          isValidId(accountId) &&
+          isValidId(chatId) &&
+          (request.auth.uid == accountId || isOwner());
+
+        match /messages/{messageId} {
+          allow get: if isVerifiedUser() &&
+            isValidId(accountId) &&
+            isValidId(chatId) &&
+            isValidId(messageId) &&
+            (request.auth.uid == accountId || isOwner()) &&
+            isProStorageAccount(accountId);
+
+          allow list: if isVerifiedUser() &&
+            isValidId(accountId) &&
+            isValidId(chatId) &&
+            (request.auth.uid == accountId || isOwner()) &&
+            resource.data.ownerId == accountId &&
+            isProStorageAccount(accountId);
+
+          allow create: if isVerifiedUser() &&
+            isValidId(accountId) &&
+            isValidId(chatId) &&
+            isValidId(messageId) &&
+            request.auth.uid == accountId &&
+            isProStorageAccount(accountId) &&
+            exists(/databases/$(database)/documents/accounts/$(accountId)/savedChats/$(chatId)) &&
+            isValidSavedChatMessageCreate(incoming(), accountId, messageId);
+
+          allow delete: if isVerifiedUser() &&
+            isValidId(accountId) &&
+            isValidId(chatId) &&
+            isValidId(messageId) &&
+            (request.auth.uid == accountId || isOwner());
+        }
+      }
+    }
+  }
+}

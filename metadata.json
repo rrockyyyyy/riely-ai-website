@@ -1,0 +1,6 @@
+{
+  "name": "LucidProf",
+  "description": "An interactive AI personal professor that reads complex texts aloud, translates dense passages into plain language, highlights difficult vocabulary, and answers questions mid-lecture.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

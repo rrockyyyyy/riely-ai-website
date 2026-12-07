@@ -1,0 +1,107 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme {
+  --font-display: "Raleway", -apple-system, BlinkMacSystemFont, sans-serif;
+  --font-sans: "Raleway", -apple-system, BlinkMacSystemFont, sans-serif;
+  --font-body: "Newsreader", Georgia, serif;
+  --font-serif: "Newsreader", Georgia, serif;
+  --font-mono: "Source Code Pro", ui-monospace, SFMono-Regular, monospace;
+
+  /* Stitch Light & Dark Palette Tokens */
+  --color-light-primary: #780026;
+  --color-light-on-primary: #FFFFFF;
+  --color-light-primary-container: #9F1239;
+  --color-light-on-primary-container: #FFADB6;
+  --color-light-secondary: #006399;
+  --color-light-on-secondary: #FFFFFF;
+  --color-light-tertiary: #004231;
+  --color-light-on-tertiary: #FFFFFF;
+  --color-light-error: #BA1A1A;
+  --color-light-surface: #FFF8F7;
+  --color-light-surface-container-lowest: #FFFFFF;
+  --color-light-surface-container-low: #FFF0F0;
+  --color-light-surface-container: #FFE9EA;
+  --color-light-surface-container-high: #FCE2E3;
+  --color-light-on-surface: #251819;
+  --color-light-on-surface-variant: #594143;
+  --color-light-outline: #8C7072;
+  --color-light-outline-variant: #E0BEC1;
+
+  --color-dark-primary: #FFB2BA;
+  --color-dark-on-primary: #670020;
+  --color-dark-primary-container: #9F1239;
+  --color-dark-secondary: #94CCFF;
+  --color-dark-tertiary: #8BD5B8;
+  --color-dark-surface: #1D1011;
+  --color-dark-surface-container-lowest: #170B0C;
+  --color-dark-surface-container-low: #251819;
+  --color-dark-surface-container: #2A1C1D;
+  --color-dark-surface-container-high: #352627;
+  --color-dark-on-surface: #F6DDDE;
+  --color-dark-on-surface-variant: #E0BEC1;
+  --color-dark-outline-variant: #594143;
+}
+
+@layer base {
+  html {
+    font-family: var(--font-sans);
+    background-color: #FFF8F7;
+    color: #251819;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  html.dark {
+    background-color: #1D1011;
+    color: #F6DDDE;
+  }
+
+  h1, h2, h3, .font-display, .font-headline {
+    font-family: var(--font-display);
+  }
+}
+
+.font-prose {
+  font-family: var(--font-body);
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Highlighted difficult vocabulary terms in the passage */
+.vocab-highlight {
+  background-color: #FFE9EA;
+  border-bottom: 1.5px solid #780026;
+  border-radius: 2px;
+  padding: 0 3px;
+  color: #251819;
+  cursor: pointer;
+  transition: background-color 100ms ease-out, border-color 100ms ease-out;
+}
+
+.vocab-highlight:hover,
+.vocab-highlight-active {
+  background-color: #FDDADC;
+  border-bottom-color: #9F1239;
+}
+
+.dark .vocab-highlight {
+  background-color: #352627;
+  border-bottom: 1.5px solid #FFB2BA;
+  color: #F6DDDE;
+}
+
+.dark .vocab-highlight:hover,
+.dark .vocab-highlight-active {
+  background-color: #594143;
+  border-bottom-color: #FFADB6;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    transition-duration: 0.01ms !important;
+    animation-duration: 0.01ms !important;
+  }
+}
