@@ -143,7 +143,7 @@
         "passageText": {
           "type": "string",
           "minLength": 1,
-          "maxLength": 16000
+          "maxLength": 250000
         },
         "messageCount": {
           "type": "integer"

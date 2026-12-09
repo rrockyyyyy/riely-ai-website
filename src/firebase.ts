@@ -28,6 +28,7 @@ import {
 } from "./types";
 
 export const OWNER_EMAIL = "dubbpratham8@gmail.com";
+export const FIREBASE_PROJECT_ID = firebaseConfig.projectId;
 
 const app = initializeApp(firebaseConfig);
 export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
@@ -315,7 +316,7 @@ export async function createSavedChat(
       subject: (lesson.subject || "Reading").slice(0, 100),
       summary: (lesson.summary || "").slice(0, 1200),
       depth,
-      passageText: passageText.slice(0, 16000),
+      passageText: passageText.slice(0, 250000),
       messageCount: 0,
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),

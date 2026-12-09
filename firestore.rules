@@ -209,7 +209,7 @@ service cloud.firestore {
         data.depth in ['simple', 'highschool', 'university', 'analogy'] &&
         data.passageText is string &&
         data.passageText.size() >= 1 &&
-        data.passageText.size() <= 16000 &&
+        data.passageText.size() <= 250000 &&
         data.messageCount is int &&
         data.messageCount >= 0 &&
         data.messageCount <= 1000 &&

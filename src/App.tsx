@@ -1198,6 +1198,7 @@ export default function App() {
                 onAutoReadChange={setAutoRead}
                 isAnalyzing={isAnalyzing}
                 hasLesson={Boolean(lesson)}
+                onGetAuthToken={getAuthToken}
                 onSubmit={handleAnalyzePassage}
                 onCancel={() => setShowComposer(false)}
               />

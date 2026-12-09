@@ -8,7 +8,12 @@ import { fileURLToPath } from "url";
 import { getApp, getApps, initializeApp } from "firebase-admin/app";
 import { getAuth } from "firebase-admin/auth";
 import { GoogleGenAI, ThinkingLevel, Type } from "@google/genai";
+import mammoth from "mammoth";
 import Razorpay from "razorpay";
+
+const MAX_PASSAGE_CHARS = 1_000_000;
+const SINGLE_PASS_ANALYSIS_CHARS = 18_000;
+const MAX_DOCX_BYTES = 12 * 1024 * 1024;
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -218,9 +223,264 @@ const DEPTH_INSTRUCTIONS: Record<string, string> = {
     "Lead every explanation with a vivid, relatable real-world analogy or metaphor before stating the formal idea in plain English.",
 };
 
+function splitTextIntoSections(text: string, maxSections = 20): string[] {
+  const paragraphs = text
+    .split(/\n{2,}/)
+    .map((p) => p.trim())
+    .filter(Boolean);
+
+  const units: string[] = [];
+  const maxUnitChars = Math.max(4_000, Math.ceil(text.length / maxSections));
+
+  for (const para of paragraphs.length > 0 ? paragraphs : [text]) {
+    if (para.length <= maxUnitChars) {
+      units.push(para);
+    } else {
+      // Split long paragraph cleanly on sentence boundaries
+      const sentences = para.match(/[^.!?]+[.!?]+(?:\s+|$)|[^.!?]+$/g) || [para];
+      let current = "";
+      for (const s of sentences) {
+        if (current && current.length + s.length > maxUnitChars) {
+          units.push(current.trim());
+          current = s;
+        } else {
+          current += s;
+        }
+      }
+      if (current.trim()) units.push(current.trim());
+    }
+  }
+
+  // Merge small adjacent units up to target section count
+  const targetCount = Math.min(maxSections, Math.max(4, Math.ceil(text.length / 6_000)));
+  const targetSize = Math.ceil(text.length / targetCount);
+  const sections: string[] = [];
+  let buffer = "";
+
+  for (const unit of units) {
+    if (
+      buffer &&
+      buffer.length + unit.length + 2 > targetSize &&
+      sections.length < maxSections - 1
+    ) {
+      sections.push(buffer.trim());
+      buffer = unit;
+    } else {
+      buffer = buffer ? `${buffer}\n\n${unit}` : unit;
+    }
+  }
+  if (buffer.trim()) {
+    sections.push(buffer.trim());
+  }
+
+  return sections.length > 0 ? sections : [text];
+}
+
+function buildSectionDigest(sectionText: string, maxChars = 12_000): string {
+  if (sectionText.length <= maxChars) return sectionText;
+  const headChars = Math.floor(maxChars * 0.68);
+  const tailChars = maxChars - headChars;
+  return `${sectionText.slice(0, headChars).trim()}\n\n[...middle portion condensed for length...]\n\n${sectionText.slice(-tailChars).trim()}`;
+}
+
+function extractRelevantPassageContext(
+  passageText: string,
+  currentSegmentText: string,
+  maxChars = 24_000
+): string {
+  if (passageText.length <= maxChars) return passageText;
+  const probe = (currentSegmentText || "").trim().slice(0, 140);
+  const matchIdx = probe ? passageText.indexOf(probe) : -1;
+  if (matchIdx === -1) {
+    return `${passageText.slice(0, maxChars)}\n\n[...passage continues...]`;
+  }
+  const half = Math.floor((maxChars - 2_000) / 2);
+  const start = Math.max(0, matchIdx - half);
+  const end = Math.min(passageText.length, start + (maxChars - (start > 2_500 ? 2_200 : 0)));
+  const windowText = passageText.slice(start, end);
+  if (start > 2_500) {
+    return `${passageText.slice(0, 1_800)}\n\n[...]\n\n${windowText}`;
+  }
+  return windowText;
+}
+
+interface AnalyzedBatchSegment {
+  id: number;
+  heading: string;
+  simplifiedText: string;
+  professorNote: string;
+  spokenScript: string;
+  keyTakeaway: string;
+}
+
+interface AnalyzedVocabItem {
+  word: string;
+  phonetic: string;
+  partOfSpeech: string;
+  simpleMeaning: string;
+  inContextMeaning: string;
+  example: string;
+  spokenExplanation: string;
+}
+
+async function analyzeLongPassage(cleaned: string, depthGuide: string) {
+  const sections = splitTextIntoSections(cleaned, 20);
+  const batchSize = 5;
+  const batches: Array<{ startIdx: number; items: string[] }> = [];
+  for (let i = 0; i < sections.length; i += batchSize) {
+    batches.push({ startIdx: i, items: sections.slice(i, i + batchSize) });
+  }
+
+  const batchResults = await Promise.all(
+    batches.map(async (batch, batchNum) => {
+      const sectionPayload = batch.items
+        .map((sec, offset) => {
+          const sectionNumber = batch.startIdx + offset + 1;
+          return `=== SECTION ${sectionNumber} OF ${sections.length} ===\n${buildSectionDigest(sec)}`;
+        })
+        .join("\n\n");
+
+      const includeOverview = batchNum === 0;
+      const response = await ai.models.generateContent({
+        model: "gemini-4-hydrogen",
+        contents: `Analyze and teach Sections ${batch.startIdx + 1}-${batch.startIdx + batch.items.length} of this ${cleaned.length.toLocaleString("en-US")}-character document:\n\n${sectionPayload}`,
+        config: {
+          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+          systemInstruction: `You are an exceptional personal professor and reading instructor.
+You are teaching a long document divided into numbered sections.
+Teaching style requirement: ${depthGuide}
+
+Rules:
+1. Return EXACTLY ${batch.items.length} entries in "segments", one for each provided section in order (with id matching the section number ${batch.startIdx + 1}..${batch.startIdx + batch.items.length}). Do NOT repeat originalText.
+2. In "simplifiedText", rewrite that section from complex into plain, crystal-clear, easy-to-understand language capturing its main ideas accurately.
+3. In "professorNote", add a warm personal professor's aside: an analogy, intuition, or "why this matters" insight.
+4. In "spokenScript", write a natural, conversational 2-4 sentence spoken lecture script ready to read aloud smoothly (no markdown, asterisks, or bullet symbols).
+5. In "vocabulary", identify 3 to 5 complicated, uncommon, academic, or technical words that ACTUALLY APPEAR verbatim in these sections, with phonetics, part of speech, simple meanings, in-context meanings, examples, and spoken explanations.
+${includeOverview ? '6. Also provide overall document "title", "subject", and a concise 2-sentence "summary".' : '6. Keep "title", "subject", and "summary" brief.'}`,
+          responseMimeType: "application/json",
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              title: { type: Type.STRING },
+              subject: { type: Type.STRING },
+              summary: { type: Type.STRING },
+              segments: {
+                type: Type.ARRAY,
+                items: {
+                  type: Type.OBJECT,
+                  properties: {
+                    id: { type: Type.INTEGER },
+                    heading: { type: Type.STRING },
+                    simplifiedText: { type: Type.STRING },
+                    professorNote: { type: Type.STRING },
+                    spokenScript: { type: Type.STRING },
+                    keyTakeaway: { type: Type.STRING },
+                  },
+                  required: [
+                    "id",
+                    "heading",
+                    "simplifiedText",
+                    "professorNote",
+                    "spokenScript",
+                    "keyTakeaway",
+                  ],
+                },
+              },
+              vocabulary: {
+                type: Type.ARRAY,
+                items: {
+                  type: Type.OBJECT,
+                  properties: {
+                    word: { type: Type.STRING },
+                    phonetic: { type: Type.STRING },
+                    partOfSpeech: { type: Type.STRING },
+                    simpleMeaning: { type: Type.STRING },
+                    inContextMeaning: { type: Type.STRING },
+                    example: { type: Type.STRING },
+                    spokenExplanation: { type: Type.STRING },
+                  },
+                  required: [
+                    "word",
+                    "phonetic",
+                    "partOfSpeech",
+                    "simpleMeaning",
+                    "inContextMeaning",
+                    "example",
+                    "spokenExplanation",
+                  ],
+                },
+              },
+            },
+            required: ["title", "subject", "summary", "segments", "vocabulary"],
+          },
+        },
+      });
+
+      const parsed = JSON.parse((response.text || "{}").trim()) as {
+        title?: string;
+        subject?: string;
+        summary?: string;
+        segments?: AnalyzedBatchSegment[];
+        vocabulary?: AnalyzedVocabItem[];
+      };
+      return parsed;
+    })
+  );
+
+  const first = batchResults[0] || {};
+  const mergedSegments = sections.map((originalText, idx) => {
+    const batchIdx = Math.floor(idx / batchSize);
+    const localIdx = idx % batchSize;
+    const candidate = batchResults[batchIdx]?.segments?.[localIdx];
+    const fallbackPreview = originalText.slice(0, 320).trim();
+    return {
+      id: idx + 1,
+      heading: candidate?.heading || `Section ${idx + 1}`,
+      originalText,
+      simplifiedText:
+        candidate?.simplifiedText ||
+        `Section ${idx + 1} overview: ${fallbackPreview}${originalText.length > 320 ? "..." : ""}`,
+      professorNote:
+        candidate?.professorNote ||
+        "Read through this section slowly or click any phrase to ask Riely for a closer explanation.",
+      spokenScript:
+        candidate?.spokenScript ||
+        `Let's walk through section ${idx + 1} together. ${fallbackPreview}`,
+      keyTakeaway:
+        candidate?.keyTakeaway || `Key section ${idx + 1} from the uploaded passage.`,
+    };
+  });
+
+  const lowerCleaned = cleaned.toLowerCase();
+  const seenWords = new Set<string>();
+  const mergedVocab: AnalyzedVocabItem[] = [];
+  for (const resItem of batchResults) {
+    for (const v of resItem.vocabulary || []) {
+      const w = (v.word || "").trim();
+      const key = w.toLowerCase();
+      if (!w || seenWords.has(key)) continue;
+      if (!lowerCleaned.includes(key)) continue;
+      seenWords.add(key);
+      mergedVocab.push(v);
+      if (mergedVocab.length >= 24) break;
+    }
+    if (mergedVocab.length >= 24) break;
+  }
+
+  return {
+    title: first.title || "Guided Long-Form Reading Lesson",
+    subject: first.subject || "Document Study",
+    summary:
+      first.summary ||
+      `A ${sections.length}-part guided lesson covering ${cleaned.length.toLocaleString("en-US")} characters.`,
+    segments: mergedSegments,
+    vocabulary: mergedVocab,
+  };
+}
+
 async function startServer() {
   const app = express();
-  app.use(express.json({ limit: "15mb" }));
+  app.use(express.json({ limit: "25mb" }));
 
   // --- RAZORPAY PAYMENT GATEWAY ROUTES ($5/mo standard, $2.25/mo discounted, USD & INR) ---
 
@@ -458,6 +718,115 @@ async function startServer() {
     }
   );
 
+  // --- DOCUMENT EXTRACTION (.DOCX) ---
+
+  app.post("/api/document/extract-docx", requireAuth, async (req, res) => {
+    try {
+      const {
+        fileName = "document.docx",
+        fileBase64,
+        cleanWhitespace = true,
+      } = req.body as {
+        fileName?: string;
+        fileBase64?: string;
+        cleanWhitespace?: boolean;
+      };
+
+      const safeFileName = path.basename(String(fileName || "document.docx"));
+      if (!safeFileName.toLowerCase().endsWith(".docx")) {
+        res.status(400).json({
+          error: "Only .docx Word documents are supported.",
+        });
+        return;
+      }
+
+      if (typeof fileBase64 !== "string" || !fileBase64.trim()) {
+        res.status(400).json({ error: "No .docx file data received." });
+        return;
+      }
+
+      const rawBase64 = fileBase64.includes(",")
+        ? fileBase64.slice(fileBase64.indexOf(",") + 1)
+        : fileBase64;
+      const cleanedBase64 = rawBase64.replace(/\s+/g, "");
+
+      if (cleanedBase64.length > Math.ceil(MAX_DOCX_BYTES * 1.45)) {
+        res.status(413).json({
+          error: "Word file is too large. Please upload a .docx file under 12 MB.",
+        });
+        return;
+      }
+
+      const buffer = Buffer.from(cleanedBase64, "base64");
+      if (buffer.length < 4 || buffer.length > MAX_DOCX_BYTES) {
+        res.status(400).json({
+          error: "Invalid or oversized .docx file (maximum 12 MB).",
+        });
+        return;
+      }
+
+      // .docx files are ZIP containers starting with PK (0x50 0x4b)
+      if (buffer[0] !== 0x50 || buffer[1] !== 0x4b) {
+        res.status(400).json({
+          error: "This file does not appear to be a valid .docx Word document.",
+        });
+        return;
+      }
+
+      const result = await mammoth.extractRawText({ buffer });
+      let extracted = (result.value || "").replace(/\r\n?/g, "\n");
+
+      if (cleanWhitespace !== false) {
+        extracted = extracted
+          .replace(/[ \t]+$/gm, "")
+          .replace(/[ \t]{2,}/g, " ")
+          .replace(/\n{3,}/g, "\n\n")
+          .trim();
+      } else {
+        extracted = extracted.trim();
+      }
+
+      if (!extracted) {
+        res.status(400).json({
+          error:
+            "This .docx document does not contain extractable text (it may only contain images or scans).",
+        });
+        return;
+      }
+
+      const originalCharCount = extracted.length;
+      let truncated = false;
+      let finalText = extracted;
+
+      if (originalCharCount > MAX_PASSAGE_CHARS) {
+        let cutIdx = MAX_PASSAGE_CHARS;
+        const lastSpace = extracted.lastIndexOf(" ", MAX_PASSAGE_CHARS);
+        const lastNewline = extracted.lastIndexOf("\n", MAX_PASSAGE_CHARS);
+        const boundary = Math.max(lastSpace, lastNewline);
+        if (boundary > MAX_PASSAGE_CHARS - 2000) {
+          cutIdx = boundary;
+        }
+        finalText = extracted.slice(0, cutIdx).trim();
+        truncated = true;
+      }
+
+      const wordCount = finalText ? finalText.split(/\s+/).length : 0;
+
+      res.json({
+        fileName: safeFileName,
+        text: finalText,
+        charCount: finalText.length,
+        wordCount,
+        truncated,
+        originalCharCount,
+      });
+    } catch {
+      res.status(400).json({
+        error: "Could not read this .docx file. Please check that it is not password-protected or corrupted.",
+      });
+    }
+  });
+
   // --- GEMINI AI ROUTES ---
 
   app.post("/api/lesson/analyze", requireAuth, async (req, res) => {
@@ -473,15 +842,21 @@ async function startServer() {
         res.status(400).json({ error: "Please paste or enter some text first." });
         return;
       }
-      if (cleaned.length > 15000) {
+      if (cleaned.length > MAX_PASSAGE_CHARS) {
         res.status(400).json({
           error:
-            "Passage is over 15,000 characters. Please shorten it slightly for a focused lesson.",
+            "Passage is over 10,00,000 characters (10 lakh). Please shorten it slightly for a focused lesson.",
         });
         return;
       }
 
       const depthGuide = DEPTH_INSTRUCTIONS[depth] || DEPTH_INSTRUCTIONS.simple;
+
+      if (cleaned.length > SINGLE_PASS_ANALYSIS_CHARS) {
+        const longLesson = await analyzeLongPassage(cleaned, depthGuide);
+        res.json(longLesson);
+        return;
+      }
 
       const response = await ai.models.generateContent({
         model: "gemini-4-hydrogen",
@@ -674,9 +1049,15 @@ Rules:
               .join("\n")}\n\n`
           : "";
 
+      const passageContext = extractRelevantPassageContext(
+        passageText || "",
+        currentSegmentText || "",
+        24_000
+      );
+
       const prompt = `Full Passage Context:
 """
-${(passageText || "").slice(0, 6000)}
+${passageContext}
 """
 
 Currently Discussed Segment (Original):

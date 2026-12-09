@@ -3,19 +3,38 @@ import { signInWithPopup } from "firebase/auth";
 import {
   AlertCircle,
   BookMarked,
+  Check,
+  Copy,
+  ExternalLink,
   GraduationCap,
   Loader2,
   LogIn,
   RotateCcw,
 } from "lucide-react";
-import { auth, googleProvider } from "../firebase";
+import { FIREBASE_PROJECT_ID, auth, googleProvider } from "../firebase";
 
 export const AuthGate: React.FC = () => {
   const [isSigningIn, setIsSigningIn] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
+  const [unauthorizedDomain, setUnauthorizedDomain] = useState<string | null>(
+    null
+  );
+  const [copiedDomain, setCopiedDomain] = useState(false);
+
+  const handleCopyDomain = async () => {
+    if (!unauthorizedDomain) return;
+    try {
+      await navigator.clipboard.writeText(unauthorizedDomain);
+      setCopiedDomain(true);
+      setTimeout(() => setCopiedDomain(false), 2000);
+    } catch {
+      // Clipboard fallback ignored if blocked
+    }
+  };
 
   const handleGoogleSignIn = async () => {
     setAuthError(null);
+    setUnauthorizedDomain(null);
     setIsSigningIn(true);
     try {
       await signInWithPopup(auth, googleProvider);
@@ -24,8 +43,19 @@ export const AuthGate: React.FC = () => {
         typeof err === "object" && err !== null && "code" in err
           ? String((err as { code?: unknown }).code)
           : "";
-      if (code === "auth/popup-closed-by-user") {
-        setAuthError("Sign-in window was closed before completing. Please try again.");
+      const rawMsg = err instanceof Error ? err.message : String(err);
+      if (
+        code === "auth/unauthorized-domain" ||
+        rawMsg.includes("unauthorized-domain")
+      ) {
+        setUnauthorizedDomain(window.location.hostname);
+        setAuthError(
+          `This domain (${window.location.hostname}) is not yet authorized in Firebase Authentication.`
+        );
+      } else if (code === "auth/popup-closed-by-user") {
+        setAuthError(
+          "Sign-in window was closed before completing. Please try again."
+        );
       } else if (code === "auth/popup-blocked") {
         setAuthError(
           "Your browser blocked the sign-in popup. Please allow popups for this site and click again."
@@ -98,10 +128,55 @@ export const AuthGate: React.FC = () => {
             {authError && (
               <div
                 role="alert"
-                className="rounded border border-light-error dark:border-dark-error bg-light-surface-container dark:bg-dark-surface-container p-3 flex items-start gap-2.5 text-xs text-light-error dark:text-dark-error"
+                className="rounded border border-light-error dark:border-dark-error bg-light-surface-container dark:bg-dark-surface-container p-3.5 space-y-2.5 text-xs text-light-error dark:text-dark-error"
               >
-                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-                <span>{authError}</span>
+                <div className="flex items-start gap-2.5">
+                  <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                  <span>{authError}</span>
+                </div>
+
+                {unauthorizedDomain && (
+                  <div className="pt-2 border-t border-light-error/30 dark:border-dark-error/30 space-y-2 text-light-on-surface dark:text-dark-on-surface">
+                    <p className="font-prose leading-relaxed">
+                      Add this domain under{" "}
+                      <strong>
+                        Firebase Console → Authentication → Settings → Authorized domains
+                      </strong>
+                      :
+                    </p>
+                    <div className="flex items-center gap-2">
+                      <code className="flex-1 min-w-0 truncate font-mono text-[11px] px-2 py-1.5 rounded bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest border border-light-outline-variant dark:border-dark-outline-variant">
+                        {unauthorizedDomain}
+                      </code>
+                      <button
+                        type="button"
+                        onClick={handleCopyDomain}
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest text-[11px] font-semibold hover:border-light-primary cursor-pointer shrink-0"
+                      >
+                        {copiedDomain ? (
+                          <>
+                            <Check className="w-3 h-3 text-light-tertiary dark:text-dark-tertiary" />
+                            <span>Copied</span>
+                          </>
+                        ) : (
+                          <>
+                            <Copy className="w-3 h-3" />
+                            <span>Copy</span>
+                          </>
+                        )}
+                      </button>
+                    </div>
+                    <a
+                      href={`https://console.firebase.google.com/project/${FIREBASE_PROJECT_ID}/authentication/settings`}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1.5 font-semibold text-light-secondary dark:text-dark-secondary hover:underline"
+                    >
+                      <span>Open Firebase Authorized Domains</span>
+                      <ExternalLink className="w-3 h-3" />
+                    </a>
+                  </div>
+                )}
               </div>
             )}
 
