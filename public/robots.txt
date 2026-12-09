@@ -1,0 +1,9 @@
+User-agent: Googlebot
+Allow: /
+Disallow: /api/
+
+User-agent: *
+Allow: /
+Disallow: /api/
+
+Sitemap: https://riely-ai.onrender.com/sitemap.xml

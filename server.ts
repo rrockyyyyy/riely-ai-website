@@ -481,6 +481,10 @@ ${includeOverview ? '6. Also provide overall document "title", "subject", and a 
 async function startServer() {
   const app = express();
   app.use(express.json({ limit: "25mb" }));
+  app.use("/api", (_req, res, next) => {
+    res.setHeader("X-Robots-Tag", "noindex, nofollow");
+    next();
+  });
 
   // --- RAZORPAY PAYMENT GATEWAY ROUTES ($5/mo standard, $2.25/mo discounted, USD & INR) ---
 
